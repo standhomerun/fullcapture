@@ -364,9 +364,29 @@ export async function pageAction(action, payload) {
 
   if (action === "copy") {
     const response = await fetch(payload.dataUrl);
-    const blob = await response.blob();
-    const type = blob.type || "image/png";
-    await navigator.clipboard.write([new ClipboardItem({ [type]: blob })]);
+    const source = await response.blob();
+    let png = source;
+    if (source.type !== "image/png") {
+      const bitmap = await createImageBitmap(source);
+      const canvas = document.createElement("canvas");
+      canvas.width = bitmap.width;
+      canvas.height = bitmap.height;
+      const context = canvas.getContext("2d");
+      context.fillStyle = "#ffffff";
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      context.drawImage(bitmap, 0, 0);
+      bitmap.close?.();
+      png = await new Promise((resolve, reject) => {
+        canvas.toBlob((result) => {
+          if (result) resolve(result);
+          else reject(new Error("캡처 이미지를 복사하지 못했습니다."));
+        }, "image/png");
+      });
+    }
+    if (!navigator.clipboard?.write || typeof ClipboardItem === "undefined") {
+      throw new Error("이 브라우저는 이미지 복사를 지원하지 않습니다.");
+    }
+    await navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
     return { copied: true };
   }
 

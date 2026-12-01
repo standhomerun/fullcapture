@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "전체 화면 캡처",
-  "version": "1.1.2",
+  "version": "1.1.6",
   "description": "단축키로 페이지 전체를 스크롤 캡처해 클립보드에 복사하고 기본 다운로드 폴더에 저장합니다.",
   "minimum_chrome_version": "116",
   "permissions": [

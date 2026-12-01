@@ -1,4 +1,4 @@
-import { buildStops, fitCanvas, phaseForRow, safeFilename } from "../geometry.js";
+import { buildStops, fitCanvas, outputPlan, phaseForRow, safeFilename } from "../geometry.js";
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
@@ -32,7 +32,16 @@ assert(shrunk.width * shrunk.height <= 16384 * 16384, "area cap");
 
 const name = safeFilename('보고서: 2026/12 "최종"', new Date(2026, 11, 2, 1, 5, 9));
 assert(name.startsWith("전체화면_"), "prefix");
-assert(name.endsWith("_20261202-010509.jpg"), "stamp");
+assert(name.endsWith("_20261202-010509.png"), "stamp");
 assert(!/[\\/:*?"<>|]/.test(name), "windows-safe");
+assert(safeFilename("a", new Date(2026, 11, 2, 1, 5, 9)).endsWith(".png"), "png name");
+
+const sharp = outputPlan(1200, 50000, 2, 2, 1000);
+assert(sharp.shrunk === false, "long page is not scaled");
+assert(sharp.width === 2400 && sharp.height === 100000, "long page keeps every pixel");
+assert(sharp.mode === "png", "very tall page stays one png");
+
+const canvasPage = outputPlan(1000, 800, 2, 2, 800);
+assert(canvasPage.mode === "canvas" && canvasPage.width === 2000 && canvasPage.height === 1600, "short page stays one image");
 
 console.log("geometry ok");

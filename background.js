@@ -171,7 +171,7 @@ function resultCopy(result, filename, shrunk) {
     return {
       ok: true,
       message: shrunk
-        ? "페이지가 길어 해상도를 줄여 저장했습니다. 클립보드에도 복사했습니다."
+        ? "화면이 너무 넓어 가로만 조금 줄여 저장했습니다. 클립보드에도 복사했습니다."
         : "전체 화면을 클립보드에 복사했고, 다운로드 폴더에 저장했습니다.",
       detail
     };
@@ -220,6 +220,125 @@ async function showOutcome(tabId, outcome, pageUrl = "") {
     }
   }
   await notify(outcome);
+}
+
+function workerCanCopyImage() {
+  return typeof navigator.clipboard?.write === "function"
+    && typeof ClipboardItem === "function"
+    && typeof OffscreenCanvas === "function"
+    && typeof createImageBitmap === "function";
+}
+
+async function pngBlobFromImage(blob) {
+  if (blob.type === "image/png") return blob;
+  const bitmap = await createImageBitmap(blob);
+  try {
+    const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+    const context = canvas.getContext("2d", { alpha: false });
+    if (!context) throw new Error("캡처 이미지를 복사할 공간이 부족합니다.");
+    context.fillStyle = "#ffffff";
+    context.fillRect(0, 0, bitmap.width, bitmap.height);
+    context.drawImage(bitmap, 0, 0);
+    const png = await canvas.convertToBlob({ type: "image/png" });
+    if (!png) throw new Error("캡처 이미지를 복사하지 못했습니다.");
+    return png;
+  } finally {
+    bitmap.close();
+  }
+}
+
+async function copyFromPage(tabId, dataUrl) {
+  const tab = await chrome.tabs.get(tabId);
+  await chrome.windows.update(tab.windowId, { focused: true });
+  await chrome.tabs.update(tabId, { active: true });
+  await runPage(tabId, "copy", { dataUrl });
+}
+
+async function releaseCaptureCanvas() {
+  try {
+    await sendOffscreen({ type: "release" });
+  } catch {
+    /* the capture canvas may already be gone */
+  }
+}
+
+function blobToDataUrl(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error || new Error("이미지를 변환하지 못했습니다."));
+    reader.readAsDataURL(blob);
+  });
+}
+
+function base64ToBytes(base64) {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+  return bytes;
+}
+
+async function readCaptureFile() {
+  const meta = await sendOffscreen({ type: "finish" });
+  if (!meta?.byteLength) throw new Error("캡처 이미지를 저장하지 못했습니다.");
+  const parts = [];
+  const size = 512 * 1024;
+  for (let offset = 0; offset < meta.byteLength; offset += size) {
+    const piece = await sendOffscreen({
+      type: "chunk",
+      offset,
+      length: Math.min(size, meta.byteLength - offset)
+    });
+    parts.push(base64ToBytes(piece.data));
+  }
+  return new Blob(parts, { type: meta.mime || "image/png" });
+}
+
+async function downloadBlob(blob, filename) {
+  if (typeof URL.createObjectURL !== "function") {
+    await requestDownload(await blobToDataUrl(blob), filename);
+    return;
+  }
+  const url = URL.createObjectURL(blob);
+  try {
+    const id = await requestDownload(url, filename);
+    const finished = async () => {
+      const items = await chrome.downloads.search({ id });
+      const state = items?.[0]?.state;
+      return state === "complete" || state === "interrupted";
+    };
+    if (!(await finished())) {
+      await new Promise((resolve) => {
+        const timer = setTimeout(resolve, 120000);
+        const onChange = async (delta) => {
+          if (delta.id !== id) return;
+          if (await finished()) {
+            clearTimeout(timer);
+            chrome.downloads.onChanged.removeListener(onChange);
+            resolve();
+          }
+        };
+        chrome.downloads.onChanged.addListener(onChange);
+      });
+    }
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+async function copyImageBlob(blob, tabId) {
+  if (!blob) throw new Error("캡처 이미지를 복사하지 못했습니다.");
+  if (navigator.clipboard?.write && typeof ClipboardItem === "function") {
+    try {
+      const png = blob.type === "image/png" || !workerCanCopyImage() ? blob : await pngBlobFromImage(blob);
+      if (png.type !== "image/png") throw new Error("캡처 이미지를 복사하지 못했습니다.");
+      await navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
+      return;
+    } catch (error) {
+      if (blob.size > 12_000_000) throw error;
+    }
+  }
+  await copyFromPage(tabId, await blobToDataUrl(blob));
 }
 
 function requestDownload(url, filename) {
@@ -321,19 +440,25 @@ async function captureActiveTab(givenTab) {
           y: yStops[yi],
           first: shot === 0
         });
-        const dataUrl = await captureViewport(tab.windowId);
         const slice = {
-          dataUrl,
+          dataUrl: await captureViewport(tab.windowId),
           viewportWidth: metrics.viewportWidth,
           viewportHeight: metrics.viewportHeight,
           outputCssWidth: metrics.fullWidth,
           outputCssHeight: metrics.fullHeight,
           crop: pos?.crop || metrics.crop,
           destX: pos?.x || 0,
-          destY: pos?.y || 0
+          destY: pos?.y || 0,
+          stableY: xi === xStops.length - 1
+            ? (yi + 1 < yStops.length ? yStops[yi + 1] : metrics.fullHeight)
+            : null
         };
         if (!started) {
-          const created = await sendOffscreen({ type: "begin", ...slice });
+          const created = await sendOffscreen({
+            type: "begin",
+            ...slice,
+            stepHeight: metrics.stepHeight
+          });
           shrunk = Boolean(created.shrunk);
           started = true;
         } else {
@@ -344,33 +469,21 @@ async function captureActiveTab(givenTab) {
       }
     }
 
+    const blob = await readCaptureFile();
     const filename = safeFilename(metrics.title);
-    const result = await sendOffscreen({ type: "finish" });
-    let copied = Boolean(result.copied);
-    let copyError = result.copyError || "";
+    let copied = false;
+    let copyError = "";
     let downloaded = false;
     let downloadError = "";
-    const jobs = [];
-    if (result.dataUrl) {
-      jobs.push(requestDownload(result.dataUrl, filename).then(() => {
-        downloaded = true;
-      }));
-      if (!copied) {
-        jobs.push(runPage(tabId, "copy", { dataUrl: result.dataUrl }).then(() => {
-          copied = true;
-        }));
-      }
-    } else {
-      downloadError = "캡처 이미지를 저장하지 못했습니다.";
-    }
-    const settled = await Promise.allSettled(jobs);
-    if (result.dataUrl && settled[0]?.status === "rejected") {
-      downloaded = false;
-      downloadError = settled[0].reason?.message || String(settled[0].reason);
-    }
-    if (settled[1]?.status === "rejected") {
-      copyError = settled[1].reason?.message || copyError;
-    }
+    const [downloadResult, copyResult] = await Promise.allSettled([
+      downloadBlob(blob, filename),
+      copyImageBlob(blob, tabId)
+    ]);
+    if (downloadResult.status === "fulfilled") downloaded = true;
+    else downloadError = downloadResult.reason?.message || String(downloadResult.reason);
+    if (copyResult.status === "fulfilled") copied = true;
+    else copyError = copyResult.reason?.message || String(copyResult.reason);
+    await releaseCaptureCanvas();
     outcome = resultCopy({ copied, downloaded, copyError, downloadError }, filename, shrunk);
   } catch (error) {
     const message = toUserMessage(error);
@@ -400,12 +513,11 @@ async function captureActiveTab(givenTab) {
 }
 
 chrome.commands.onCommand.addListener((command) => {
-  if (command === COMMAND) captureActiveTab();
+  if (command === COMMAND) return captureActiveTab();
+  return undefined;
 });
 
-chrome.action.onClicked.addListener((tab) => {
-  captureActiveTab(tab);
-});
+chrome.action.onClicked.addListener((tab) => captureActiveTab(tab));
 
 chrome.contextMenus.onClicked.addListener((info) => {
   if (info.menuItemId === "admin") chrome.runtime.openOptionsPage();
@@ -422,9 +534,13 @@ chrome.commands.onChanged?.addListener(() => {
 });
 
 chrome.runtime.onMessage.addListener((message, sender) => {
-  if (message?.target !== "background") return;
-  if (message.type === "shortcut-changed") syncActionTitle();
-  if (message.type === "capture-shortcut") captureActiveTab(sender.tab);
+  if (message?.target !== "background") return undefined;
+  if (message.type === "shortcut-changed") {
+    syncActionTitle();
+    return undefined;
+  }
+  if (message.type === "capture-shortcut") return captureActiveTab(sender.tab);
+  return undefined;
 });
 
 ensureShortcut().finally(() => {
