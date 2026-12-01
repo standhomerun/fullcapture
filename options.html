@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>관리자 모드 · 전체 화면 캡처</title>
+    <link rel="stylesheet" href="options.css" />
+  </head>
+  <body>
+    <main>
+      <p class="eyebrow">Full Capture</p>
+      <h1>관리자 모드</h1>
+      <p class="lead">
+        단축키를 누르면 지금 보는 페이지를 끝까지 스크롤하며 한 장으로 캡처합니다.
+        이미지는 클립보드에 복사되고, 브라우저의 기본 다운로드 폴더에 함께 저장됩니다.
+      </p>
+
+      <section class="card" aria-labelledby="shortcut-title">
+        <h2 id="shortcut-title">단축키</h2>
+        <div id="shortcut" class="shortcut" aria-live="polite">불러오는 중</div>
+        <div class="actions">
+          <button id="record" type="button">단축키 지정</button>
+          <button id="reset" class="ghost" type="button">기본값 Ctrl+Shift+U</button>
+        </div>
+        <p id="status" class="status" role="status"></p>
+        <button id="browser-shortcuts" class="text" type="button">브라우저 단축키 목록 열기</button>
+      </section>
+
+      <ul class="notes">
+        <li>Ctrl 또는 Alt가 포함된 조합만 지정할 수 있습니다.</li>
+        <li>한글 입력 중이어도 글자가 아니라 누른 물리 키로 저장됩니다.</li>
+        <li>웹페이지를 클릭한 뒤 단축키를 누르세요. 주소창에 커서가 있으면 동작하지 않습니다.</li>
+        <li>도구 모음 아이콘을 눌러도 같은 전체 화면 캡처가 실행됩니다.</li>
+        <li>캡처 이미지는 이 컴퓨터 밖으로 전송되지 않습니다.</li>
+      </ul>
+    </main>
+    <script type="module" src="options.js"></script>
+  </body>
+</html>
